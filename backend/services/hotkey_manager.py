@@ -279,10 +279,11 @@ class HotkeyManager:
             self._held_mods.discard(key_str)
             for action in self._actions:
                 for idx, hotkey in enumerate(action.keys):
-                    if not _is_keyboard(hotkey):
+                    if idx not in action.active:
                         continue
-                    _, trigger = _parse_hotkey(hotkey)
-                    if key_str == trigger and idx in action.active:
+                    mods, trigger = _parse_hotkey(hotkey)
+                    # soltar a tecla do atalho OU um modificador dele (ex.: Ctrl de Ctrl+botão do mouse) encerra o atalho
+                    if (_is_keyboard(hotkey) and key_str == trigger) or key_str in mods:
                         action.deactivate(idx)
 
     def _handle_button(self, btn_str: str, pressed: bool) -> None:
@@ -294,11 +295,15 @@ class HotkeyManager:
                 if not _is_mouse(hotkey):
                     continue
                 mods, trigger = _parse_hotkey(hotkey)
-                if normalize_mouse_button(btn_str) == trigger and self._held_mods >= mods:
-                    if pressed and idx not in action.active:
+                if normalize_mouse_button(btn_str) != trigger:
+                    continue
+                if pressed:
+                    if self._held_mods >= mods and idx not in action.active:
                         action.activate(idx)
-                    elif not pressed and idx in action.active:
-                        action.deactivate(idx)
+                elif idx in action.active:
+                    # soltar o botão sempre encerra, mesmo que o Ctrl já tenha sido solto antes
+                    # (antes exigia o Ctrl ainda apertado e a gravação ficava presa até o próximo clique)
+                    action.deactivate(idx)
 
     # ------------------------------------------------------------------ Linux com Wayland: leitura direta
 

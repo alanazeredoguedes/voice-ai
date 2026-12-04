@@ -199,6 +199,9 @@ interface Link {
   pendingAudio: { track: MediaStreamTrack; stream: MediaStream | undefined; resolve: (screen: boolean) => void }[]
   /** já registrou no log por onde a conexão passou */
   routeLogged: boolean
+  /** tentativas de refazer a rota (ICE) depois de a conexão direta cair */
+  iceRestarts: number
+  iceTimer: ReturnType<typeof setTimeout> | null
   /** por onde a conexão passa (preenchido quando conecta) */
   route: string
   /** valores acumulados da amostra anterior (para calcular por segundo) */
@@ -548,6 +551,7 @@ export function useCallRtc(log: CallLogFn = () => {}) {
     if (link) {
       links.delete(id)
       emitViewers()
+      if (link.iceTimer) clearTimeout(link.iceTimer)
       link.pc.onconnectionstatechange = null
       if (link.dc) link.dc.onclose = null
       link.pc.close()
@@ -625,6 +629,8 @@ export function useCallRtc(log: CallLogFn = () => {}) {
       remoteStreams: {},
       pendingAudio: [],
       routeLogged: false,
+      iceRestarts: 0,
+      iceTimer: null,
       route: '',
       prev: new Map(),
       output,
@@ -665,6 +671,39 @@ export function useCallRtc(log: CallLogFn = () => {}) {
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState
       log(state === 'failed' ? 'error' : state === 'disconnected' ? 'warn' : 'info', `conexão com ${nameOf(peerId)}: ${state}`)
+      const clearIceTimer = (): void => {
+        if (link.iceTimer) clearTimeout(link.iceTimer)
+        link.iceTimer = null
+      }
+      if (state === 'connected') {
+        clearIceTimer()
+        link.iceRestarts = 0
+      }
+      // a rota caiu (troca de rede, Wi-Fi oscilou, NAT expirou): tenta refazer a rota antes de desistir da pessoa
+      if (state === 'disconnected' && !link.iceTimer) {
+        link.iceTimer = setTimeout(() => {
+          link.iceTimer = null
+          if (links.get(peerId) === link && pc.connectionState === 'disconnected') {
+            log('warn', `refazendo a rota com ${nameOf(peerId)} (caiu e não voltou sozinha)`)
+            try { pc.restartIce() } catch { /* a conexão já fechou */ }
+          }
+        }, 4000)
+      }
+      if (state === 'failed' && link.iceRestarts < 2 && links.get(peerId) === link) {
+        link.iceRestarts += 1
+        log('warn', `conexão com ${nameOf(peerId)} falhou: tentando refazer a rota (tentativa ${link.iceRestarts} de 2)`)
+        clearIceTimer()
+        try { pc.restartIce() } catch { /* a conexão já fechou */ }
+        link.iceTimer = setTimeout(() => {
+          link.iceTimer = null
+          if (links.get(peerId) === link && pc.connectionState !== 'connected') {
+            log('error', `não deu para refazer a rota com ${nameOf(peerId)}`)
+            scheduleLost(peerId, true)
+            dropPeer(peerId)
+          }
+        }, 20000)
+        return
+      }
       if (state === 'failed') {
         log('error', `não deu para ligar direto com ${nameOf(peerId)} (sem servidor TURN, algumas redes bloqueiam a conexão P2P)`)
       }

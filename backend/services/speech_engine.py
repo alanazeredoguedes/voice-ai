@@ -147,6 +147,8 @@ class SpeechEngine:
         self._recording = False
         self._ptt_buffer: list[np.ndarray] = []
         self._stream = None
+        self._mic_lock = threading.Lock()
+        self._last_audio = time.monotonic()
         self._stt_thread = None
         self._cancel_file_event = threading.Event()
         # Carregamento do modelo: o microfone já funciona antes de terminar (o que for gravado
@@ -183,19 +185,53 @@ class SpeechEngine:
         except Exception as e:  # noqa: BLE001
             dev_name = f"desconhecido ({e})"
         try:
-            self._stream = sd.InputStream(
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=CHUNK_SAMPLES,
-                callback=self._audio_callback,
-            )
-            self._stream.start()
+            self._open_mic()
             system_log.log("info", "microfone", f"microfone aberto: {dev_name}")
         except Exception as e:  # noqa: BLE001
             system_log.log("error", "microfone", f"não deu para abrir o microfone {dev_name}: {system_log.exc_text(e)}")
             raise
         self._load_models()
+
+    def _open_mic(self) -> None:
+        self._last_audio = time.monotonic()
+        self._stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=CHUNK_SAMPLES,
+            callback=self._audio_callback,
+        )
+        self._stream.start()
+
+    def _mic_alive(self) -> bool:
+        stream = self._stream
+        try:
+            fresh = (time.monotonic() - getattr(self, "_last_audio", 0.0)) < 1.0
+            return bool(stream is not None and stream.active and fresh)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _reopen_mic(self, why: str) -> None:
+        """O stream do microfone pode morrer sem aviso (outro app pega o dispositivo, troca de fone, suspensão):
+        fecha e abre de novo, seguindo o microfone padrão atual do sistema."""
+        with self._mic_lock:
+            old, self._stream = self._stream, None
+            if old is not None:
+                try:
+                    old.abort()
+                    old.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                sd._terminate()
+                sd._initialize()  # relê a lista de dispositivos (o padrão pode ter mudado)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self._open_mic()
+                system_log.log("warn", "microfone", f"microfone reaberto ({why})")
+            except Exception as e:  # noqa: BLE001
+                system_log.log("error", "microfone", f"não deu para reabrir o microfone ({why}): {system_log.exc_text(e)}")
 
     @property
     def ready(self) -> bool:
@@ -223,6 +259,8 @@ class SpeechEngine:
 
     def start_ptt(self, preview: bool = False) -> None:
         """preview: enquanto grava, manda para a tela o texto parcial (``on_partial``), como uma prévia."""
+        if not self._mic_alive():
+            self._reopen_mic("sem áudio chegando do microfone ao começar a gravar")
         self._ptt_buffer = []
         self._ptt_gen += 1
         self._stream_job = None
@@ -280,6 +318,7 @@ class SpeechEngine:
                 "warn", "gravação",
                 f"gravação terminada sem nenhum áudio do microfone ({held:.1f}s apertado): o microfone não está mandando som",
             )
+            threading.Thread(target=self._reopen_mic, args=("gravação saiu vazia",), daemon=True).start()
             self._emit_state("idle")
 
     def _emit_state(self, state: str) -> None:
@@ -435,6 +474,10 @@ class SpeechEngine:
         self._report_loading(loading=False, progress=100.0, phase="Pronto", elapsed=round(took, 1))
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:
+        now = self._last_audio = time.monotonic()
+        if status and now - getattr(self, "_last_status_log", 0.0) > 5:
+            self._last_status_log = now
+            system_log.log("warn", "microfone", f"aviso do áudio: {status}")
         chunk = indata[:, 0].copy()
         if self._on_audio_level:
             rms = float(np.sqrt(np.mean(chunk ** 2)))
