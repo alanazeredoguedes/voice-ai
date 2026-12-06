@@ -1423,11 +1423,30 @@ function createTray(): void {
   // o mesmo ícone do app (resources/icon.png), em 32 px para a bandeja
   let icon = appIcon()
   if (!icon.isEmpty()) icon = icon.resize({ width: 32, height: 32, quality: 'best' })
+  if (!buildTray(icon)) return
+  // Linux (GNOME/Ubuntu): às vezes o ícone da bandeja ficava com "três pontinhos" (o ícone de "carregando") para
+  // sempre. A extensão de bandeja do Ubuntu (ubuntu-appindicators), ao ver um ícone novo, pede de uma vez todas as
+  // propriedades dele e decide ali quais vai acompanhar. O Chromium registra o ícone na bandeja e grava a imagem em
+  // paralelo; quando a resposta sai antes de a imagem ficar pronta, ela vem sem o nome do ícone, a extensão nunca
+  // mais pergunta por ele e fica no "carregando" (no log do gnome-shell aparece "Error while processing signal
+  // 'NewIconThemePath'"). Só um registro novo faz a extensão perguntar de novo. Por isso o ícone é recriado uma vez,
+  // alguns segundos depois: com o Chromium já aquecido, a imagem fica pronta antes da pergunta.
+  if (process.platform === 'linux' && !icon.isEmpty()) {
+    setTimeout(() => {
+      if (!tray || tray.isDestroyed()) return
+      tray.destroy()
+      tray = null
+      buildTray(icon)
+    }, 2500)
+  }
+}
+
+function buildTray(icon: Electron.NativeImage): boolean {
   try {
     tray = new Tray(icon)
   } catch (e) {
     console.error('[tray] failed:', e)
-    return
+    return false
   }
   tray.setToolTip('Voice AI')
   tray.setContextMenu(
@@ -1449,6 +1468,7 @@ function createTray(): void {
   )
   tray.on('click', () => { mainWindow?.show(); mainWindow?.focus() })
   tray.on('double-click', () => { mainWindow?.show(); mainWindow?.focus() })
+  return true
 }
 
 // ---------------------------------------------------------------------------

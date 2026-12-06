@@ -164,7 +164,11 @@ class Orchestrator:
     async def restart_engine(self) -> None:
         """Reinicia o SpeechEngine (necessário após mudar model/device)."""
         if self.engine:
-            self.engine.stop()
+            # a tela mostra "descarregando" enquanto o modelo antigo sai da placa
+            self._on_engine_loading({"loading": True, "progress": 0.0, "phase": "Descarregando o modelo antigo",
+                                     "model": self.engine._model_size, "device": self.engine._loaded_device})
+            # para e solta o modelo antigo da placa antes de carregar o novo (pode esperar uma transcrição terminar)
+            await asyncio.to_thread(self.engine.stop)
         self.engine = SpeechEngine(
             model_size=self.settings.get("model", "medium"),
             device=self.settings.get("device", "auto"),

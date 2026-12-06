@@ -118,6 +118,26 @@ export async function removeTranslatePackage(from_code: string, to_code: string)
   await http.delete(`/translate/packages/${from_code}/${to_code}`)
 }
 
+export async function getTranslateRuntime(): Promise<import('../types').TranslateRuntime> {
+  const { data } = await http.get('/translate/runtime')
+  return data
+}
+
+/** Carrega o modelo de tradução (gpu = na placa de vídeo) já com o par de idiomas escolhido */
+export async function loadTranslateRuntime(
+  gpu: boolean,
+  from_code?: string,
+  to_code?: string,
+): Promise<import('../types').TranslateRuntime> {
+  const { data } = await http.post('/translate/runtime/load', { gpu, from_code, to_code }, { timeout: 180000 })
+  return data
+}
+
+export async function unloadTranslateRuntime(): Promise<import('../types').TranslateRuntime> {
+  const { data } = await http.post('/translate/runtime/unload')
+  return data
+}
+
 export async function translateText(
   text: string,
   from_code: string,

@@ -7,6 +7,10 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from ..services.translation_runtime import Busy, NotLoaded, runtime
+
+NOT_LOADED_MSG = "O modelo de tradução não está carregado. Clique em Carregar na aba Traduzir."
+
 
 def _require_argos() -> None:
     """O motor de tradução (argostranslate, com o torch) é baixado na instalação do app (os idiomas, não: esses o
@@ -26,6 +30,12 @@ _CACHE_TTL = 3600  # 1 hora
 class InstallBody(BaseModel):
     from_code: str
     to_code: str
+
+
+class RuntimeLoadBody(BaseModel):
+    gpu: bool = True
+    from_code: str | None = None
+    to_code: str | None = None
 
 
 class TranslateBody(BaseModel):
@@ -148,8 +158,34 @@ async def remove_package(from_code: str, to_code: str) -> None:
     await asyncio.to_thread(do_remove)
 
 
+@router.get("/runtime")
+async def runtime_status() -> dict:
+    return await asyncio.to_thread(runtime.status)
+
+
+@router.post("/runtime/load")
+async def runtime_load(body: RuntimeLoadBody, request: Request) -> dict:
+    """Carrega o modelo de tradução (na placa de vídeo, se `gpu` e houver uma; senão no processador)."""
+    runtime.set_listener(request.app.state.orchestrator.state.emit)
+    warm = (body.from_code, body.to_code) if body.from_code and body.to_code else None
+    try:
+        return await asyncio.to_thread(runtime.load, body.gpu, warm)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"Não deu para carregar o modelo de tradução: {e}")
+
+
+@router.post("/runtime/unload")
+async def runtime_unload(request: Request) -> dict:
+    """Solta o modelo de tradução da memória (placa de vídeo ou RAM)."""
+    runtime.set_listener(request.app.state.orchestrator.state.emit)
+    try:
+        return await asyncio.to_thread(runtime.unload)
+    except Busy:
+        raise HTTPException(409, "Tem uma tradução em andamento. Espere terminar para liberar a memória.")
+
+
 @router.post("/text")
-async def translate_text(body: TranslateBody, request: Request) -> dict:
+async def translate_text(body: TranslateBody) -> dict:
     if not body.text.strip():
         return {"translated": "", "from_code": body.from_code, "to_code": body.to_code}
 
@@ -158,15 +194,14 @@ async def translate_text(body: TranslateBody, request: Request) -> dict:
     if key not in installed:
         raise HTTPException(400, f"Modelo {body.from_code}→{body.to_code} não está instalado")
 
-    # Usar GPU se disponível (mesmo device do Whisper)
-    engine = request.app.state.orchestrator.engine
-    if engine:
-        import argostranslate.settings as argos_settings
-        argos_settings.device = engine._loaded_device
-
     def do_translate():
-        import argostranslate.translate as at
-        return at.translate(body.text, body.from_code, body.to_code)
+        with runtime.use(body.from_code, body.to_code) as translation:
+            return translation.translate(body.text)
 
-    translated = await asyncio.to_thread(do_translate)
+    try:
+        translated = await asyncio.to_thread(do_translate)
+    except NotLoaded:
+        raise HTTPException(409, NOT_LOADED_MSG)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"translated": translated, "from_code": body.from_code, "to_code": body.to_code}

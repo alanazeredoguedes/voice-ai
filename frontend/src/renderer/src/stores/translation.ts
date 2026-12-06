@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import type { TranslatePackage } from '../types'
-import { getTranslatePackages } from '../api'
+import type { TranslatePackage, TranslateRuntime } from '../types'
+import { getTranslatePackages, getTranslateRuntime, loadTranslateRuntime, unloadTranslateRuntime } from '../api'
 
 export const useTranslationStore = defineStore('translation', () => {
   const packages = ref<TranslatePackage[]>([])
@@ -26,6 +26,52 @@ export const useTranslationStore = defineStore('translation', () => {
   const lastInput = ref('')
   const lastOutput = ref('')
   const loading = ref(false)
+  // modelo de tradução na memória (placa de vídeo ou processador): só carrega quando a pessoa pede
+  const runtime = ref<TranslateRuntime | null>(null)
+  const runtimeBusy = ref(false)  // esperando a resposta de carregar/liberar
+  const runtimeError = ref<string | null>(null)
+  const loaded = computed(() => !!runtime.value?.loaded)
+
+  function setRuntime(r: TranslateRuntime): void {
+    runtime.value = r
+  }
+
+  async function fetchRuntime(): Promise<void> {
+    try {
+      runtime.value = await getTranslateRuntime()
+    } catch {
+      /* backend sem o motor de tradução: a tela já avisa pelos pacotes */
+    }
+  }
+
+  function errText(e: unknown, fallback: string): string {
+    const r = (e as { response?: { data?: { detail?: unknown } } }).response
+    return typeof r?.data?.detail === 'string' ? r.data.detail : fallback
+  }
+
+  async function loadModel(gpu: boolean): Promise<void> {
+    runtimeBusy.value = true
+    runtimeError.value = null
+    try {
+      runtime.value = await loadTranslateRuntime(gpu, fromCode.value, toCode.value)
+    } catch (e: unknown) {
+      runtimeError.value = errText(e, 'Não deu para carregar o modelo de tradução')
+    } finally {
+      runtimeBusy.value = false
+    }
+  }
+
+  async function unloadModel(): Promise<void> {
+    runtimeBusy.value = true
+    runtimeError.value = null
+    try {
+      runtime.value = await unloadTranslateRuntime()
+    } catch (e: unknown) {
+      runtimeError.value = errText(e, 'Não deu para liberar a memória')
+    } finally {
+      runtimeBusy.value = false
+    }
+  }
 
   const installedPairs = computed(() => packages.value.filter(p => p.installed))
   const hasAnyInstalled = computed(() => installedPairs.value.length > 0)
@@ -86,6 +132,14 @@ export const useTranslationStore = defineStore('translation', () => {
     lastInput,
     lastOutput,
     loading,
+    runtime,
+    runtimeBusy,
+    runtimeError,
+    loaded,
+    setRuntime,
+    fetchRuntime,
+    loadModel,
+    unloadModel,
     installedPairs,
     hasAnyInstalled,
     canTranslate,

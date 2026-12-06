@@ -47,6 +47,10 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 // Escuta progresso de download via WS
 const unsub = onWsMessage((event) => {
+  if (event.type === 'translate_runtime' && event.runtime) {
+    store.setRuntime(event.runtime)
+    return
+  }
   if (event.type === 'translate_download_progress' && event.from_code && event.to_code) {
     const key = `${event.from_code}>${event.to_code}`
     if (event.done) {
@@ -63,6 +67,7 @@ const unsub = onWsMessage((event) => {
 })
 
 onMounted(async () => {
+  void store.fetchRuntime()
   await store.fetchPackages()
   if (store.hasAnyInstalled) modelsOpen.value = false
 })
@@ -92,8 +97,12 @@ function swap(): void {
   if (store.lastInput) doTranslate()
 }
 
+// minutos sem traduzir até a memória ser liberada sozinha (vem do backend)
+const idleMin = computed(() => Math.round((store.runtime?.idle_unload_s ?? 900) / 60))
+const onGpu = computed(() => store.runtime?.device === 'cuda')
+
 async function doTranslate(): Promise<void> {
-  if (!store.lastInput.trim() || !store.canTranslate) return
+  if (!store.lastInput.trim() || !store.canTranslate || !store.loaded) return
   translating.value = true
   error.value = null
   try {
@@ -206,11 +215,38 @@ const filteredInstalled = computed(() => {
         />
       </div>
 
+      <!-- Modelo carregado: onde está e botão para liberar a memória -->
+      <div
+        v-if="store.loaded"
+        class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 bg-slate-800/40 border border-slate-700/40 rounded-xl text-xs"
+      >
+        <span class="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
+        <span class="text-slate-300">
+          Modelo de tradução {{ onGpu ? 'na placa de vídeo' : 'no processador' }}
+        </span>
+        <span class="text-slate-500">libera sozinho depois de {{ idleMin }} min sem traduzir</span>
+        <button
+          :disabled="store.runtimeBusy || store.runtime?.busy"
+          class="ml-auto text-slate-300 hover:text-white border border-slate-600/60 hover:border-slate-500 rounded-lg px-2.5 py-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          :title="store.runtime?.busy ? 'Tem uma tradução em andamento' : ''"
+          @click="store.unloadModel()"
+        >
+          {{ store.runtimeBusy ? 'Liberando…' : onGpu ? 'Liberar placa de vídeo' : 'Liberar memória' }}
+        </button>
+        <p v-if="store.runtimeError" class="w-full text-red-400">{{ store.runtimeError }}</p>
+      </div>
+
+      <div class="relative" :class="store.loaded ? '' : 'min-h-[320px]'">
+      <div
+        class="flex flex-col gap-4 transition-opacity"
+        :class="store.loaded ? '' : 'opacity-25 pointer-events-none select-none'"
+        :aria-hidden="!store.loaded"
+      >
       <FileTranslatePanel
         v-if="tab === 'files'"
         :from-code="store.fromCode"
         :to-code="store.toCode"
-        :can-translate="store.canTranslate"
+        :can-translate="store.canTranslate && store.loaded"
         :lang-name="langName"
       />
 
@@ -255,7 +291,7 @@ const filteredInstalled = computed(() => {
       <!-- Botão traduzir manual -->
       <div class="flex justify-end gap-2">
         <button
-          :disabled="translating || !store.lastInput.trim() || !store.canTranslate"
+          :disabled="translating || !store.lastInput.trim() || !store.canTranslate || !store.loaded"
           class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium transition-colors"
           @click="doTranslate"
         >
@@ -271,6 +307,38 @@ const filteredInstalled = computed(() => {
         <p class="text-red-400 text-sm">{{ error }}</p>
       </div>
       </template>
+      </div>
+
+      <!-- Modelo não carregado: a tradução fica desativada até a pessoa carregar (não ocupa a placa à toa) -->
+      <div v-if="!store.loaded" class="absolute inset-0 flex items-start justify-center pt-6">
+        <div class="w-full max-w-md bg-slate-900/95 border border-slate-700/60 rounded-2xl p-6 shadow-xl flex flex-col items-center text-center gap-3">
+          <svg class="w-9 h-9 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z" />
+          </svg>
+          <div>
+            <p class="text-slate-100 font-medium">Modelo de tradução desligado</p>
+            <p class="text-slate-400 text-sm mt-1">
+              Ele só ocupa memória enquanto você usa. Depois de {{ idleMin }} min sem traduzir, é liberado sozinho.
+            </p>
+          </div>
+          <button
+            :disabled="store.runtimeBusy"
+            class="w-full mt-1 px-5 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 disabled:cursor-wait text-white rounded-xl text-sm font-semibold transition-colors"
+            @click="store.loadModel(store.runtime?.gpu_available !== false)"
+          >
+            {{ store.runtimeBusy ? 'Carregando…' : store.runtime?.gpu_available === false ? 'Carregar modelo' : 'Carregar na placa de vídeo' }}
+          </button>
+          <button
+            v-if="store.runtime?.gpu_available !== false && !store.runtimeBusy"
+            class="text-xs text-slate-500 hover:text-slate-300 transition-colors"
+            @click="store.loadModel(false)"
+          >
+            Usar o processador (mais lento, não usa a placa)
+          </button>
+          <p v-if="store.runtimeError" class="text-red-400 text-xs">{{ store.runtimeError }}</p>
+        </div>
+      </div>
+      </div>
     </div>
 
     <!-- Aviso quando não há modelos instalados -->

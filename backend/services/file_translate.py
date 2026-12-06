@@ -32,14 +32,8 @@ class Translator:
     """Traduz trechos com o Argos. Guarda o que já traduziu (cabeçalhos e rodapés se repetem em toda página)
     e não manda para o modelo o que não tem letras (números, datas, símbolos) nem links soltos."""
 
-    def __init__(self, from_code: str, to_code: str):
-        import argostranslate.translate as at
-
-        langs = {lang.code: lang for lang in at.get_installed_languages()}
-        src, dst = langs.get(from_code), langs.get(to_code)
-        translation = src.get_translation(dst) if src and dst else None
-        if translation is None:
-            raise ValueError(f"Modelo {from_code}→{to_code} não está instalado")
+    def __init__(self, translation):
+        """`translation`: a tradução do Argos já pronta (vem de translation_runtime.runtime.use)."""
         self._translation = translation
         self._cache: dict[str, str] = {}
 

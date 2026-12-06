@@ -91,7 +91,7 @@ export interface SystemLogEntry {
 }
 
 export interface StateEvent {
-  type: 'state_changed' | 'audio_level' | 'log_added' | 'transcription_ready' | 'transcription_progress' | 'translate_download_progress' | 'translate_file' | 'chat_chunk' | 'chat_delta' | 'claude_usage' | 'ptt_partial' | 'toggle_window' | 'ai_rejected_short' | 'chat_error' | 'voice_user_message' | 'voice_chat_cancelled' | 'chat_media' | 'chat_media_preview' | 'tts_playing' | 'chats_changed' | 'ai_rejected_busy' | 'chat_activity' | 'tts_preparing' | 'tts_words' | 'speech_cache_progress' | 'engine_loading' | 'benchmark_started' | 'benchmark_progress' | 'benchmark_result' | 'benchmark_done' | 'model_download_progress' | 'model_download_complete' | 'model_download_error' | 'system_log' | 'call_ptt' | 'recording_mode' | 'pong'
+  type: 'state_changed' | 'audio_level' | 'log_added' | 'transcription_ready' | 'transcription_progress' | 'translate_download_progress' | 'translate_file' | 'translate_runtime' | 'gpu_model_switch' | 'chat_chunk' | 'chat_delta' | 'claude_usage' | 'ptt_partial' | 'toggle_window' | 'ai_rejected_short' | 'chat_error' | 'voice_user_message' | 'voice_chat_cancelled' | 'chat_media' | 'chat_media_preview' | 'tts_playing' | 'chats_changed' | 'ai_rejected_busy' | 'chat_activity' | 'tts_preparing' | 'tts_words' | 'speech_cache_progress' | 'engine_loading' | 'benchmark_started' | 'benchmark_progress' | 'benchmark_result' | 'benchmark_done' | 'model_download_progress' | 'model_download_complete' | 'model_download_error' | 'system_log' | 'call_ptt' | 'recording_mode' | 'pong'
   model?: string
   state?: AppState
   /** ptt_partial: de qual atalho é a gravação ("ai" = falar com a IA) */
@@ -108,6 +108,10 @@ export interface StateEvent {
   to_code?: string
   /** translate_file: andamento de uma tradução de arquivo */
   file_job?: FileTranslation
+  /** gpu_model_switch: outro programa trocou o modelo pela API /gpu (model = novo, previous = anterior) */
+  previous?: string
+  /** translate_runtime: o modelo de tradução carregou ou foi solto da memória */
+  runtime?: TranslateRuntime
   done?: boolean
   message_id?: number
   user_message_id?: number
@@ -375,6 +379,18 @@ export interface FileTranslation {
   size: number
   created_at: number
   finished_at: number | null
+}
+
+/** Modelo de tradução na memória: só carrega quando a pessoa clica em Carregar na aba Traduzir */
+export interface TranslateRuntime {
+  loaded: boolean
+  device: 'cuda' | 'cpu' | null
+  loading: boolean
+  /** tradução em andamento (não dá para liberar a memória agora) */
+  busy: boolean
+  gpu_available: boolean
+  /** segundos sem traduzir até a memória ser liberada sozinha */
+  idle_unload_s: number
 }
 
 export interface TranslatePackage {

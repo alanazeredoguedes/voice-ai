@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import queue
@@ -17,7 +18,9 @@ CHUNK_SAMPLES = 512
 
 # Modo em lote: só vale a pena acima de uma janela do Whisper (30 s)
 BATCH_MIN_S = 30.0
-BATCH_SIZE = 8
+# Pedaços por vez na placa de vídeo. Medido com 4 min de áudio no small: lote 8 = pico de +720 MB e lote 4 =
+# +430 MB, no mesmo tempo (1,3 s). Se faltar memória na placa (ex.: outro programa usando), tenta sem lote.
+BATCH_SIZE = 4
 # Transcrever enquanto fala: a cada ~25 s gravados, transcreve o trecho (cortando numa pausa entre 18 e 27 s)
 STREAM_TRIGGER_S = 25.0
 # prévia do texto enquanto grava: só os últimos ~25 s são refeitos a cada vez (o começo fica fixado)
@@ -144,6 +147,7 @@ class SpeechEngine:
         self._loaded_compute_type: str = "int8"
         self._segment_queue: queue.Queue = queue.Queue(maxsize=10)
         self._running = False
+        self._stopped = False  # stop() chamado: um carregamento em andamento solta o modelo ao terminar
         self._recording = False
         self._ptt_buffer: list[np.ndarray] = []
         self._stream = None
@@ -247,6 +251,7 @@ class SpeechEngine:
 
     def stop(self) -> None:
         self._running = False
+        self._stopped = True
         if self._stream:
             try:
                 self._stream.stop()
@@ -256,6 +261,32 @@ class SpeechEngine:
         self._segment_queue.put(None)
         if self._stt_thread:
             self._stt_thread.join(timeout=3)
+        # Solta o modelo da placa de vídeo na hora (sem isso, ao trocar de modelo o antigo continuava ocupando
+        # a memória da placa junto com o novo). Se uma transcrição ainda está rodando, solta quando ela terminar.
+        if self._infer_lock.acquire(timeout=10):
+            try:
+                self.release_model()
+            finally:
+                self._infer_lock.release()
+        else:
+            def later() -> None:
+                with self._infer_lock:
+                    self.release_model()
+            threading.Thread(target=later, daemon=True).start()
+
+    def release_model(self) -> None:
+        """Tira o modelo da memória (placa de vídeo ou RAM) imediatamente, mesmo que ainda exista alguma
+        referência a ele por aí. Chamar sem transcrição em andamento (com o _infer_lock pego, se houver threads)."""
+        whisper = self._whisper
+        self._whisper = None
+        self._batched_pipeline = None
+        if whisper is not None:
+            try:
+                whisper.model.unload_model()
+            except Exception as e:  # noqa: BLE001
+                print(f"[voice] não deu para soltar o modelo: {e}", flush=True)
+            del whisper
+        gc.collect()
 
     def start_ptt(self, preview: bool = False) -> None:
         """preview: enquanto grava, manda para a tela o texto parcial (``on_partial``), como uma prévia."""
@@ -455,6 +486,11 @@ class SpeechEngine:
             from faster_whisper import WhisperModel
             self._whisper = WhisperModel(self._model_size, device=device, compute_type=compute_type)
             step("carregar_modelo")
+            if self._stopped:
+                # trocaram de modelo/dispositivo enquanto este carregava: não fica ocupando a placa
+                self.release_model()
+                print(f"[voice] {self._model_size} carregou depois de ser trocado: liberado", flush=True)
+                return
             # aquecimento: a 1ª transcrição real não paga a inicialização da placa
             self._report_loading(phase="Aquecendo")
             try:
@@ -550,6 +586,8 @@ class SpeechEngine:
             self._on_transcription(text, meta)
 
     def _fallback_to_cpu(self) -> None:
+        with self._infer_lock:
+            self.release_model()  # o modelo da placa sai antes de carregar o da CPU
         self._loaded_device = "cpu"
         self._loaded_compute_type = "int8"
         from faster_whisper import WhisperModel
@@ -643,8 +681,8 @@ class SpeechEngine:
             no_speech_threshold=0.35,
             log_prob_threshold=-1.5,
         )
-        with self._infer_lock:
-            if batched:
+        def run(use_batch: bool) -> list[str]:
+            if use_batch:
                 if self._batched_pipeline is None:
                     from faster_whisper import BatchedInferencePipeline
                     self._batched_pipeline = BatchedInferencePipeline(model=self._whisper)
@@ -655,12 +693,29 @@ class SpeechEngine:
                 segments, _ = self._batched_pipeline.transcribe(audio, **kwargs)
             else:
                 segments, _ = self._whisper.transcribe(audio, vad_filter=vad, **common)
-            parts: list[str] = []
+            out: list[str] = []
             for seg in segments:
-                parts.append(seg.text)
+                out.append(seg.text)
                 if on_progress and duration_s > 0:
                     pct = min(seg.end / duration_s * 100, 99.0)
                     on_progress(round(pct, 1))
+            return out
+
+        with self._infer_lock:
+            try:
+                parts = run(batched)
+            except RuntimeError as e:
+                # faltou memória na placa para o lote: refaz um pedaço por vez (usa bem menos memória),
+                # em vez de cair para a CPU de vez
+                if not (batched and "out of memory" in str(e).lower()):
+                    raise
+                print(f"[voice] sem memória na placa para o modo em lote, refazendo sem lote: {e}", flush=True)
+                system_log.log("warn", "transcrição", "sem memória na placa de vídeo para o modo em lote: refeito sem lote")
+                self._batched_pipeline = None
+                gc.collect()
+                if track:
+                    self._last_method = [m for m in self._last_method if m != "lote"]
+                parts = run(False)
         if on_progress:
             on_progress(100.0)
         return " ".join(parts).strip()

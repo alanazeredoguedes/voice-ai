@@ -5,7 +5,6 @@ Os áudios ficam em backend/assets/benchmark (montados por tools/build_benchmark
 Cada teste usa uma instância própria do SpeechEngine, separada da usada no dia a dia.
 """
 import difflib
-import gc
 import json
 import re
 import threading
@@ -253,10 +252,8 @@ class BenchmarkRunner:
                             break
                         self._run_test(job, engine, t, lib, audio_cache)
                 finally:
-                    engine._whisper = None
-                    engine._batched_pipeline = None
+                    engine.release_model()  # devolve a memória da placa de vídeo na hora
                     del engine
-                    gc.collect()  # devolve a memória da placa de vídeo
         except Exception as e:
             print(f"[benchmark] erro: {e}", flush=True)
         finally:

@@ -18,6 +18,7 @@ import SetupView from './views/SetupView.vue'
 import AppTooltip from './components/AppTooltip.vue'
 import BenchmarkView from './views/BenchmarkView.vue'
 import ImageToast from './components/ImageToast.vue'
+import GpuSwitchToast from './components/GpuSwitchToast.vue'
 import UpdateBanner from './components/UpdateBanner.vue'
 import { useUpdateStore } from './stores/update'
 
@@ -128,4 +129,5 @@ function onSetupDone() {
   <IncomingCall v-if="setupChecked && !setupRequired" @open-call="currentView = 'call'" />
   <!-- aviso das ações nas imagens (copiar, baixar) -->
   <ImageToast />
+  <GpuSwitchToast />
 </template>

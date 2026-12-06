@@ -15,7 +15,7 @@ from backend.database import init_db
 from backend.orchestrator import Orchestrator
 from backend import system_log
 from backend.routes import system_logs
-from backend.routes import benchmark, chat, engine, hotkeys, logs, media, models, settings, storage, transcribe, translate, translate_files, voices, websocket
+from backend.routes import benchmark, chat, engine, gpu, hotkeys, logs, media, models, settings, storage, transcribe, translate, translate_files, voices, websocket
 from backend.state import StateManager
 from backend.ws import ConnectionManager
 
@@ -104,6 +104,7 @@ app.include_router(models.router)
 app.include_router(logs.router)
 app.include_router(voices.router)
 app.include_router(engine.router)
+app.include_router(gpu.router)
 app.include_router(hotkeys.router)
 app.include_router(transcribe.router)
 app.include_router(translate.router)

@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, Response
 
 from ..config import DATA_DIR
 from ..services.file_translate import SUPPORTED_EXTS, Canceled, Translator, darken_pdf, render_pdf_page, translate_file
+from ..services.translation_runtime import NotLoaded, runtime
 
 
 def _require_libs() -> None:
@@ -122,6 +123,8 @@ async def create_job(
                                  + ", ".join(sorted(e[1:].upper() for e in SUPPORTED_EXTS)))
     if from_code == to_code:
         raise HTTPException(400, "Escolha idiomas diferentes")
+    if not runtime.status()["loaded"]:
+        raise HTTPException(409, "O modelo de tradução não está carregado. Clique em Carregar na aba Traduzir.")
 
     job_id = uuid.uuid4().hex[:12]
     d = JOBS_DIR / job_id
@@ -179,13 +182,6 @@ def _run(job_id: str, orch) -> None:
         emit(True)
         d = JOBS_DIR / job_id
         try:
-            # mesmo dispositivo do Whisper (GPU, se houver)
-            if orch.engine:
-                import argostranslate.settings as argos_settings
-
-                argos_settings.device = orch.engine._loaded_device
-            tr = Translator(job["from_code"], job["to_code"])
-
             def progress(frac: float, msg: str) -> None:
                 if job_id in _cancel:
                     raise Canceled()
@@ -193,10 +189,16 @@ def _run(job_id: str, orch) -> None:
                 job["message"] = msg
                 emit()
 
-            info = translate_file(d / f"original{job['ext']}", d / job["output_name"], tr, progress)
+            # o modelo fica preso (não é solto por falta de uso nem pelo botão) até o arquivo terminar
+            with runtime.use(job["from_code"], job["to_code"]) as translation:
+                tr = Translator(translation)
+                info = translate_file(d / f"original{job['ext']}", d / job["output_name"], tr, progress)
             job.update(status="done", progress=100.0, message="Pronto", pages=info.get("pages"))
         except Canceled:
             return
+        except NotLoaded:
+            job.update(status="error", error="O modelo de tradução foi solto da memória. Carregue de novo e tente outra vez.",
+                       message="Erro")
         except Exception as e:  # noqa: BLE001 — o erro aparece para o usuário na lista
             job.update(status="error", error=str(e) or e.__class__.__name__, message="Erro")
         finally:
