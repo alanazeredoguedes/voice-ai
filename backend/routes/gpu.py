@@ -24,7 +24,7 @@ from .models import WHISPER_MODELS, _is_downloaded
 
 router = APIRouter(prefix="/gpu", tags=["gpu"])
 
-PRAZO_PADRAO_S = 20 * 60
+PRAZO_PADRAO_S = 5 * 60  # sem renovação do pedido, volta sozinho ao modelo normal
 ESPERA_TRANSCRICAO_S = 30
 ESPERA_CARREGAR_S = 180
 # restaurar: o primeiro desta lista que estiver baixado

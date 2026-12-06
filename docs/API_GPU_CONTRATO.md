@@ -49,8 +49,8 @@ Corpo e respostas em JSON (`Content-Type: application/json`).
 
 ### `POST /gpu/reduzir`
 
-Corpo: `{"cliente": "translate-hq", "timeout_s": 1200}` (os dois campos são opcionais; `timeout_s` padrão 1200 = 20 min,
-mínimo 60).
+Corpo: `{"cliente": "translate-hq", "timeout_s": 1200}` (os dois campos são opcionais; sem `timeout_s` o prazo é
+300 s = 5 min; mínimo 60). Para trabalhos longos, mandar um `timeout_s` maior e/ou renovar antes de vencer.
 
 - Troca para **o modelo mais leve já baixado** na máquina (tiny, base, small, medium, large-v3-turbo, large-v3, nessa
   ordem). O programa que chama **não escolhe o modelo** e nada é baixado.
