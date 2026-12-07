@@ -75,6 +75,10 @@ Corpo: `{"cliente": "translate-hq"}` (opcional).
 - Também salva nas Configurações, mostra aviso e registra no log.
 - Responde depois de carregado, com o JSON de `/gpu/estado` mais `"tempo_s"`.
 - Se já estiver em modo normal, responde 200 sem fazer nada.
+- **Sem memória na placa** para o modelo normal (outro programa ainda ocupa a placa): o Voice AI **não fica sem
+  modelo**. Volta para o modelo leve, continua em modo reduzido (com novo prazo de 5 min) e responde **503**
+  `{"erro": "sem_memoria", "nao_carregou": "<modelo>", ...estado}`. O programa deve liberar memória e chamar
+  `/gpu/restaurar` de novo; se não chamar, o prazo de segurança tenta sozinho.
 
 ## Erros
 
@@ -83,6 +87,7 @@ Corpo: `{"cliente": "translate-hq"}` (opcional).
 | 409 | `{"erro": "ocupado", "tentar_em_s": 5}` | Está transcrevendo há mais de 30 s: tentar de novo depois de `tentar_em_s`. |
 | 503 | `{"erro": "nenhum modelo baixado"}` | Não há como reduzir: seguir sem reduzir. |
 | 503 | `{"erro": "não deu para carregar <modelo>"}` | O Voice AI voltou para o modelo que estava antes. Seguir sem reduzir. |
+| 503 (restaurar) | `{"erro": "sem_memoria", "nao_carregou": "<modelo>", ...}` | Faltou memória para o modelo normal; ele ficou no leve. Liberar memória e chamar `/gpu/restaurar` de novo. |
 | sem resposta | | Voice AI fechado: seguir normalmente. |
 
 ## Fluxo sugerido

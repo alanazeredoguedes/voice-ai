@@ -143,13 +143,30 @@ async def _restaurar(orch, cliente: str, motivo: str) -> dict:
         if not await _esperar_livre(orch):
             return {"erro": "ocupado", "tentar_em_s": 5}
         alvo = _modelo_restaurar() or _reduzido["anterior"]
+        anterior_reduzido = _reduzido
         _reduzido = None
         t0 = time.monotonic()
         ok = await _trocar(orch, alvo, f"Modelo restaurado para {alvo} ({motivo}, {cliente})")
-        res = _estado(orch) | {"tempo_s": round(time.monotonic() - t0, 1)}
-        if not ok:
-            res["aviso"] = f"não deu para carregar {alvo}"
-        return res
+        if ok:
+            return _estado(orch) | {"tempo_s": round(time.monotonic() - t0, 1)}
+        # Não carregou (quase sempre: falta memória na placa porque outro programa ainda a ocupa).
+        # Nunca fica sem modelo: volta para o leve e continua "reduzido", para um próximo
+        # /gpu/restaurar (ou o prazo de segurança) tentar de novo quando houver memória.
+        leve = _modelo_leve() or anterior_reduzido["modelo"]
+        system_log.log("warn", "gpu", f"não deu para carregar {alvo} (provável falta de memória na placa de vídeo); "
+                                         f"voltando para {leve} até a próxima tentativa")
+        await _trocar(orch, leve, f"Sem memória na placa para {alvo}: usando {leve} por enquanto")
+        _reduzido = {"cliente": cliente, "desde": time.time(), "expira": time.time() + PRAZO_PADRAO_S,
+                     "modelo": leve, "anterior": anterior_reduzido["anterior"]}
+        _garantir_vigia(orch)
+        return _estado(orch) | {"erro": "sem_memoria", "nao_carregou": alvo, "tempo_s": round(time.monotonic() - t0, 1)}
+
+
+def _garantir_vigia(orch) -> None:
+    """Prazo de segurança rodando (restaura sozinho se o outro programa não renovar nem restaurar)."""
+    global _vigia
+    if _vigia is None or _vigia.done():
+        _vigia = asyncio.create_task(_vigiar_prazo(orch))
 
 
 async def _vigiar_prazo(orch) -> None:
@@ -198,14 +215,15 @@ async def reduzir(body: ReduzirBody, request: Request):
         if antes is not None and res["vram_processo_mib"] is not None:
             res["vram_liberada_mib"] = antes - res["vram_processo_mib"]
         res["tempo_s"] = round(time.monotonic() - t0, 1)
-    if _vigia is None or _vigia.done():
-        _vigia = asyncio.create_task(_vigiar_prazo(orch))
+    _garantir_vigia(orch)
     return res
 
 
 @router.post("/restaurar")
 async def restaurar(body: RestaurarBody, request: Request):
     res = await _restaurar(request.app.state.orchestrator, body.cliente, "pedido pela API")
-    if res.get("erro"):
+    if res.get("erro") == "ocupado":
         return JSONResponse(res, status_code=409)
+    if res.get("erro"):
+        return JSONResponse(res, status_code=503)  # sem memória: ficou no modelo leve, tentar de novo depois
     return res
